@@ -1,0 +1,131 @@
+name: Build VR APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Write project files
+        run: |
+          mkdir -p app/src/main/java/app/osman/vr app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'app.osman.vr'
+            compileSdk 34
+            defaultConfig { applicationId 'app.osman.vr'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Osman VR" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+              <activity android:name=".Main" android:exported="true" android:screenOrientation="landscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/app/osman/vr/Main.java <<'EOF'
+          package app.osman.vr;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import java.io.InputStream;
+          import java.util.Scanner;
+          public class Main extends Activity {
+            WebView w;
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              w = new WebView(this);
+              setContentView(w);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              w.setWebViewClient(new WebViewClient());
+              w.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) {
+                  if ("app.local".equals(r.getOrigin().getHost()))
+                    r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                  else r.deny();
+                }
+              });
+              if (checkSelfPermission("android.permission.CAMERA") == 0) load();
+              else requestPermissions(new String[]{"android.permission.CAMERA"}, 1);
+            }
+            @Override public void onRequestPermissionsResult(int c, String[] p, int[] g) { load(); }
+            void load() {
+              try (InputStream in = getAssets().open("index.html")) {
+                String html = new Scanner(in, "UTF-8").useDelimiter("\\A").next();
+                w.loadDataWithBaseURL("https://app.local/", html, "text/html", "UTF-8", "https://app.local/");
+              } catch (Exception e) { finish(); }
+            }
+            @Override public void onWindowFocusChanged(boolean f) {
+              super.onWindowFocusChanged(f);
+              if (f) getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+            @Override public void onBackPressed() { if (w.canGoBack()) w.goBack(); else finish(); }
+          }
+          EOF
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <body style="margin:0;background:#000;overflow:hidden"><canvas id="c"></canvas>
+          <script type="module">
+          const B='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+          const c=document.getElementById('c'),g=c.getContext('2d'),v=document.createElement('video');
+          v.muted=true;v.playsInline=true;
+          let status='চালু হচ্ছে...',hand=null,cur=null,down=false,room=true,last=-1;
+          const btns=[['YouTube',()=>location.href='https://m.youtube.com'],['Google',()=>location.href='https://www.google.com'],['ঘর / সিনেমা',()=>room=!room]];
+          const rect=(i,w,h)=>[w*.2,h*(.2+i*.22),w*.6,h*.16];
+          function press(){const w=c.width/2,h=c.height;btns.forEach((b,i)=>{const [x,y,W,H]=rect(i,w,h);if(cur&&cur.x>x&&cur.x<x+W&&cur.y>y&&cur.y<y+H)b[1]()})}
+          c.onclick=e=>{const d=c.width/innerWidth;cur={x:(e.clientX*d)%(c.width/2),y:e.clientY*d};press()};
+          function frame(){
+            const W=c.width=innerWidth*devicePixelRatio,H=c.height=innerHeight*devicePixelRatio,w=W/2;
+            const s=Math.max(w/(v.videoWidth||w),H/(v.videoHeight||H)),vw=(v.videoWidth||w)*s,vh=(v.videoHeight||H)*s,ox=(w-vw)/2,oy=(H-vh)/2;
+            if(hand&&v.currentTime!==last){last=v.currentTime;const p=hand.detectForVideo(v,performance.now()).landmarks[0];
+              if(p){cur={x:ox+p[8].x*vw,y:oy+p[8].y*vh};
+                const size=Math.hypot(p[0].x-p[9].x,p[0].y-p[9].y),gap=Math.hypot(p[4].x-p[8].x,p[4].y-p[8].y)/size;
+                if(!down&&gap<.3){down=true;press()}else if(gap>.5)down=false}else{cur=null;down=false}}
+            for(const e of [0,1]){
+              g.save();g.translate(e*w,0);g.beginPath();g.rect(0,0,w,H);g.clip();
+              g.fillStyle='#000';g.fillRect(0,0,w,H);if(room&&v.videoWidth)g.drawImage(v,ox,oy,vw,vh);
+              g.textAlign='center';g.textBaseline='middle';g.font='bold '+H*.06+'px sans-serif';
+              btns.forEach((b,i)=>{const [x,y,bw,bh]=rect(i,w,H);const on=cur&&cur.x>x&&cur.x<x+bw&&cur.y>y&&cur.y<y+bh;
+                g.fillStyle=on?'#ffb703':'rgba(255,255,255,.85)';g.fillRect(x,y,bw,bh);g.fillStyle='#111';g.fillText(b[0],x+bw/2,y+bh/2)});
+              g.fillStyle='#fff';g.fillText(status,w/2,H*.92);
+              if(cur){g.fillStyle=down?'#e63946':'#ffb703';g.beginPath();g.arc(cur.x,cur.y,H*.02,0,7);g.fill()}
+              g.restore()}
+            requestAnimationFrame(frame)}
+          frame();
+          try{
+            v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640}});await v.play();
+            status='হাত চেনা লোড হচ্ছে...';
+            const M=await import(B+'/vision_bundle.mjs'),f=await M.FilesetResolver.forVisionTasks(B+'/wasm');
+            hand=await M.HandLandmarker.createFromOptions(f,{runningMode:'VIDEO',numHands:1,baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'}});
+            status='';
+          }catch(e){status='সমস্যা: '+e.message}
+          </script>
+          EOF
+      - name: Build APK
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OsmanVR
+          path: app/build/outputs/apk/debug/app-debug.apk
